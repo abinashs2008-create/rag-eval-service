@@ -1,0 +1,72 @@
+[
+  {
+    "doc_id": "arch-hybrid-rag",
+    "title": "Hybrid Retrieval and Reciprocal Rank Fusion Architecture",
+    "source": "docs/architecture/hybrid-rag.md",
+    "tags": ["rag", "bm25", "tfidf", "rrf", "retrieval"],
+    "content": "Our production retrieval pipeline pairs lexical BM25Okapi matching with scikit-learn TF-IDF cosine similarity over overlapping document chunks. BM25 excels at exact identifier, error code, and acronym lookup, while TF-IDF with unigram and bigram features captures phrase-level context without requiring GPU inference or heavy PyTorch embeddings. Documents are segmented by an overlapping sliding-window chunker using an 80-word window and a 20-word overlap so sentences spanning chunk boundaries preserve semantic continuity and deterministic chunk_id metadata.\n\nCandidate rankings from both retrievers are combined using Reciprocal Rank Fusion (RRF) with smoothing constant k=60. For each candidate chunk with positive retriever signal, RRF sums 1 / (60 + rank) across the BM25 and TF-IDF lists. Because rank-only RRF scores cannot distinguish weak incidental word overlaps from strong topical matches, the fused rank is calibrated by TF-IDF cosine similarity and query-term coverage before comparison against the abstention threshold. Re-ingesting an existing doc_id performs an idempotent upsert that replaces prior chunks for that document and rebuilds both sparse indices atomically."
+  },
+  {
+    "doc_id": "sec-prompt-guardrails",
+    "title": "Input and Output Guardrails for Grounded RAG",
+    "source": "docs/security/guardrails.md",
+    "tags": ["security", "guardrails", "prompt-injection", "citations", "abstention"],
+    "content": "Every incoming user query passes through a deterministic InputGuardrail stage before retrieval executes. The input guardrail normalizes whitespace, strips zero-width Unicode obfuscation characters, and inspects text for prompt-injection signatures including instruction overrides, system prompt extraction attempts, persona jailbreaks such as developer mode, and forged role delimiters like <system> or [INST]. Blocked requests short-circuit immediately with blocked=true, abstained=true, empty citations, and explicit guardrail_flags for audit telemetry.\n\nAfter generation, the OutputGuardrail enforces strict answer grounding and abstention policies. First, if the top retrieval confidence score falls below the configured RAG_ABSTENTION_THRESHOLD (default 0.22), the guardrail rejects synthesis and returns a safe abstention message. Second, every chunk_id cited by the language model is cross-checked against the exact set of chunk_id values returned in the top-k retrieval context. Any hallucinated or out-of-context chunk identifier is stripped and flagged; if no verified citations remain for a non-abstained response, the guardrail converts the response into a safe abstention."
+  },
+  {
+    "doc_id": "auth-oauth2-jwt",
+    "title": "OAuth 2.0 Authentication and Short-Lived JWT Rotation",
+    "source": "docs/security/oauth2-jwt.md",
+    "tags": ["auth", "oauth2", "jwt", "jwks", "security"],
+    "content": "Service-to-service and user authentication rely on OAuth 2.0 with OpenID Connect (OIDC) and asymmetric RS256 JSON Web Tokens (JWT). Access tokens carry a strict 15-minute lifetime (TTL) to bound exposure if leaked, and API gateways validate token signatures locally against a cached JSON Web Key Set (JWKS) endpoint refreshed every 5 minutes or on an unknown kid header.\n\nRefresh tokens are opaque single-use credentials stored as salted SHA-256 hashes in the identity datastore with a 7-day sliding expiration window. Each refresh request rotates the refresh token and invalidates its predecessor immediately. If a previously rotated refresh token is presented again—indicating potential token theft or replay—the authorization server revokes the entire token family for that session and emits a high-severity security event requiring re-authentication."
+  },
+  {
+    "doc_id": "resilience-circuit-breaker",
+    "title": "Circuit Breakers, Timeouts, and Exponential Backoff with Jitter",
+    "source": "docs/reliability/circuit-breaker.md",
+    "tags": ["resilience", "circuit-breaker", "retries", "timeouts"],
+    "content": "Downstream HTTP clients enforce explicit connect and read timeout budgets alongside a three-state circuit breaker (closed, open, and half-open) to prevent cascading latency failures. In the closed state, requests flow normally while tracking rolling 60-second failure rates. When downstream errors or timeouts exceed 50 percent across at least 20 consecutive calls, the circuit breaker trips to the open state for a 30-second cooldown period and fails fast without saturating worker threads.\n\nAfter the cooldown window elapses, the breaker transitions to half-open and permits up to 3 probe requests. If all probe requests succeed, the circuit resets to closed; any probe failure reopens the breaker immediately. Transient idempotent read retries use capped exponential backoff with full jitter (base 100ms, cap 2000ms, maximum 3 attempts) so recovering upstream instances are never overwhelmed by synchronized retry storms."
+  },
+  {
+    "doc_id": "obs-opentelemetry",
+    "title": "OpenTelemetry Tracing, Structured Logging, and SLO Alerting",
+    "source": "docs/observability/opentelemetry.md",
+    "tags": ["observability", "opentelemetry", "prometheus", "slo", "logging"],
+    "content": "Microservices propagate distributed trace context across HTTP boundaries using W3C Trace Context (traceparent and tracestate) headers instrumented via OpenTelemetry. Each span records service version, route template, retrieval latency, and guardrail decision flags, while structured JSON application logs embed trace_id and span_id fields for instant log-to-trace correlation without logging sensitive raw credentials or API keys.\n\nPrometheus scrapes /metrics endpoints every 15 seconds to capture RED metrics (request rate, error percentage, and latency histograms at p50, p95, and p99). Service Level Objectives (SLOs) target 99.9 percent availability and p95 query latency under 250ms over a 30-day rolling window. Multi-window burn-rate alerts page on-call engineers when error budget consumption exceeds 14.4x over 1 hour or 6x over 6 hours, avoiding noisy single-spike false pages."
+  },
+  {
+    "doc_id": "cache-redis-stampede",
+    "title": "Redis Cache-Aside Patterns and Cache Stampede Prevention",
+    "source": "docs/data/redis-caching.md",
+    "tags": ["redis", "caching", "singleflight", "stampede"],
+    "content": "Read-heavy endpoints implement a Redis cache-aside strategy storing serialized payloads with TTL jitter of plus or minus 15 percent around a 300-second base expiration. Adding random TTL jitter prevents synchronized key expirations across hot entries that were populated during traffic spikes or cold starts.\n\nTo prevent cache stampedes (also known as thundering herd failures) when a popular cache entry expires under heavy concurrent load, worker processes use singleflight request coalescing keyed by normalized request hash. Only the first cache miss acquires a short-lived singleflight lock or in-process future to recompute and populate Redis from the primary database, while concurrent misses wait briefly or serve stale-while-revalidate values instead of overloading the origin database with duplicate queries."
+  },
+  {
+    "doc_id": "db-postgres-indexing",
+    "title": "PostgreSQL Indexing, PgBouncer Pooling, and Zero-Downtime Migrations",
+    "source": "docs/data/postgresql.md",
+    "tags": ["postgresql", "indexing", "pgbouncer", "migrations"],
+    "content": "Relational workloads in PostgreSQL use B-Tree indexes for equality and range predicates on primary lookups and time-ordered columns, whereas Generalized Inverted Indexes (GIN) accelerate JSONB containment queries and full-text search vectors. Composite indexes place the highest-selectivity equality columns before range predicates to minimize index scan pages, and partial indexes exclude soft-deleted rows to reduce write amplification.\n\nApplication pods connect through PgBouncer configured in transaction pooling mode so hundreds of short-lived microservice connections multiplex cleanly onto a bounded pool of backend Postgres processes. Schema changes follow the expand-and-contract zero-downtime migration pattern: first add nullable columns and build new indexes using CREATE INDEX CONCURRENTLY without blocking writes, backfill data in throttled batches, deploy code reading and writing both schemas, and finally drop legacy columns in a separate cleanup release."
+  },
+  {
+    "doc_id": "deploy-k8s-rollouts",
+    "title": "Kubernetes Probes, Autoscaling, and Canary Deployment Gates",
+    "source": "docs/platform/kubernetes-rollouts.md",
+    "tags": ["kubernetes", "probes", "hpa", "canary"],
+    "content": "Production Kubernetes deployments separate startup, readiness, and liveness probes so slow cold-start index loading never triggers premature pod restarts. Readiness probes verify the /health endpoint returns HTTP 200 before Envoy or Kubernetes Services route live traffic to a pod, while liveness probes check only deadlock-free process responsiveness with conservative failure thresholds.\n\nHorizontal Pod Autoscaler (HPA) policies scale replicas between 3 and 24 pods targeting 65 percent CPU utilization and 150 requests per second per pod with a 300-second scale-down stabilization window to dampen oscillation. Progressive canary rollouts shift 10 percent, then 50 percent, then 100 percent of traffic over 15-minute intervals, automatically rolling back if canary 5xx error rates exceed 1 percent or p95 latency degrades by more than 25 percent relative to the baseline."
+  },
+  {
+    "doc_id": "ci-supply-chain",
+    "title": "Non-Root Slim Containers and CI Supply-Chain Security",
+    "source": "docs/platform/ci-supply-chain.md",
+    "tags": ["docker", "ci", "security", "sbom", "containers"],
+    "content": "Container images build on minimal python:3.11-slim bases without compilers or package caches retained in runtime layers. Dockerfiles create a dedicated unprivileged system user and group (appuser and appgroup), assign strict ownership only to application directories, and drop root privileges via the USER directive before exposing service ports. A .dockerignore file excludes git history, local virtual environments, secrets, and test suites from the build context.\n\nContinuous integration pipelines enforce static syntax compilation, offline unit and API integration test suites, automated RAG evaluation quality gates (--min-score 0.85), Software Bill of Materials (SBOM) generation in CycloneDX format, and container vulnerability scanning that fails builds on critical or high-severity unpatched CVEs prior to registry promotion."
+  },
+  {
+    "doc_id": "api-rate-limiting",
+    "title": "API Rate Limiting, Idempotency Keys, and HTTP 429 Handling",
+    "source": "docs/api/rate-limiting.md",
+    "tags": ["api", "rate-limiting", "idempotency", "http-429"],
+    "content": "Public and tenant-scoped API gateways enforce per-tenant rate limits using a distributed Redis sliding-window counter combined with a token bucket burst allowance. Token buckets allow short legitimate traffic bursts up to twice the sustained per-second quota while smoothing steady-state throughput and preventing noisy-neighbor resource starvation.\n\nWhen a tenant exceeds its quota, the gateway responds with HTTP 429 Too Many Requests and includes standard RateLimit-Remaining and Retry-After headers indicating how many seconds clients must wait before retrying. Mutating POST endpoints require an Idempotency-Key header stored with a 24-hour fingerprint hash of the request body so safe client retries replay the original response instead of creating duplicate state transitions."
+  }
+]

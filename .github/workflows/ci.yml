@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      PYTHONPATH: src
+      GEMINI_API_KEY: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile check Python sources
+        run: |
+          python -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for p in [*pathlib.Path('src').rglob('*.py'), *pathlib.Path('tests').rglob('*.py')]]"
+
+      - name: Run offline pytest suite
+        run: python -m pytest -v
+
+      - name: Run automated RAG evaluation gate
+        run: python -m rag_service.evals --min-score 0.85
