@@ -134,3 +134,109 @@ def test_hybrid_retriever_upsert_replaces_existing_doc_chunks() -> None:
     assert len(results) == 1
     assert "250 milliseconds" in results[0].text
     assert "900 milliseconds" not in results[0].text
+
+
+def test_hybrid_rrf_improves_and_preserves_ranking_over_single_signal() -> None:
+    docs = [
+        DocumentInput(
+            doc_id="target-rate-limit",
+            title="API Gateway Rate Limiting",
+            content=(
+                "Distributed Redis sliding-window rate limiting enforces per-tenant "
+                "quotas and returns HTTP 429 Retry-After headers when exceeded."
+            ),
+        ),
+        DocumentInput(
+            doc_id="distractor-redis",
+            title="Redis Memory Eviction",
+            content=(
+                "Redis volatile-lru eviction removes Redis keys under memory pressure. "
+                "Redis persistence uses RDB snapshots and AOF logs."
+            ),
+        ),
+        DocumentInput(
+            doc_id="distractor-http",
+            title="HTTP Gateway Headers",
+            content=(
+                "HTTP reverse proxies forward X-Forwarded-For headers and enforce "
+                "strict TLS ciphers."
+            ),
+        ),
+    ]
+    query = "Redis sliding-window rate limiting HTTP 429 headers"
+
+    hybrid = HybridRetriever(chunk_size=60, chunk_overlap=10, rrf_k=60)
+    bm25_only = HybridRetriever(
+        chunk_size=60, chunk_overlap=10, rrf_k=60, bm25_weight=1.0, tfidf_weight=0.0
+    )
+    tfidf_only = HybridRetriever(
+        chunk_size=60, chunk_overlap=10, rrf_k=60, bm25_weight=0.0, tfidf_weight=1.0
+    )
+    for instance in (hybrid, bm25_only, tfidf_only):
+        instance.ingest(docs)
+
+    hybrid_hits = hybrid.retrieve(query, top_k=3)
+    bm25_hits = bm25_only.retrieve(query, top_k=3)
+    tfidf_hits = tfidf_only.retrieve(query, top_k=3)
+
+    assert hybrid_hits[0].doc_id == "target-rate-limit"
+    assert bm25_hits[0].doc_id == "target-rate-limit"
+    assert tfidf_hits[0].doc_id == "target-rate-limit"
+    # Fusing both positive signals yields higher RRF score than either single retriever.
+    assert hybrid_hits[0].rrf_score > bm25_hits[0].rrf_score
+    assert hybrid_hits[0].rrf_score > tfidf_hits[0].rrf_score
+    assert hybrid_hits[0].score > hybrid_hits[1].score
+
+
+def test_hybrid_retriever_preserves_abstention_for_out_of_domain_incidental_overlap() -> None:
+    from rag_service.config import DEFAULT_ABSTENTION_THRESHOLD
+    from rag_service.guardrails import OutputGuardrail
+
+    retriever = HybridRetriever(chunk_size=60, chunk_overlap=10)
+    retriever.ingest(
+        [
+            DocumentInput(
+                doc_id="k8s-doc",
+                title="Kubernetes Probes",
+                content=(
+                    "Readiness probes verify service health before Envoy routes traffic "
+                    "during progressive canary rollouts."
+                ),
+            ),
+            DocumentInput(
+                doc_id="pg-doc",
+                title="PostgreSQL Pooling",
+                content=(
+                    "PgBouncer transaction pooling multiplexes microservice connections "
+                    "onto backend PostgreSQL workers."
+                ),
+            ),
+            DocumentInput(
+                doc_id="auth-doc",
+                title="OAuth2 Tokens",
+                content=(
+                    "RS256 access tokens expire after 15 minutes and validate against "
+                    "cached JWKS endpoints."
+                ),
+            ),
+        ]
+    )
+
+    # Shares only incidental generic tokens ("before", "verify" -> "verify" matches 1/6)
+    # with an otherwise completely out-of-domain culinary/legal query.
+    ood_query = "verify sourdough fermentation starter temperature altitude schedule"
+    hits = retriever.retrieve(ood_query, top_k=3)
+
+    top_score = max((hit.score for hit in hits), default=0.0)
+    assert top_score < DEFAULT_ABSTENTION_THRESHOLD
+
+    guardrail = OutputGuardrail(min_retrieval_score=DEFAULT_ABSTENTION_THRESHOLD)
+    decision = guardrail.validate(
+        answer="Should abstain.",
+        cited_chunk_ids=[hits[0].chunk_id] if hits else [],
+        model_abstained=False,
+        retrieved_chunks=hits,
+    )
+    assert decision.abstained is True
+    assert decision.citations == []
+    assert "low_retrieval_score_abstention" in decision.flags

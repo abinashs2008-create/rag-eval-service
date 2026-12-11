@@ -14,6 +14,15 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         yield test_client
 
 
+def test_root_ui_returns_html_with_sample_queries_and_docs_link(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "/docs" in response.text
+    assert "/query" in response.text
+    assert "sample-btn" in response.text
+
+
 def test_health_endpoint_reports_seeded_index_and_mock_provider(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200

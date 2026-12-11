@@ -154,6 +154,10 @@ class HybridRetriever:
             raise ValueError("chunk_overlap must satisfy 0 <= chunk_overlap < chunk_size.")
         if rrf_k <= 0:
             raise ValueError("rrf_k must be a positive integer.")
+        if bm25_weight < 0 or tfidf_weight < 0 or (bm25_weight + tfidf_weight) <= 0:
+            raise ValueError(
+                "bm25_weight and tfidf_weight must be non-negative with a positive sum."
+            )
 
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
